@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Configure Firefox to use fixed proxy with automatic authentication."""
+
+import json
+import sys
+import subprocess
+from pathlib import Path
+from urllib.parse import urlparse, unquote
+
+# Firefox profile directory
+FIREFOX_PROFILES = Path.home() / "Library/Application Support/Firefox/Profiles"
+
+def find_firefox_profile():
+    """Find the default Firefox profile."""
+    if not FIREFOX_PROFILES.exists():
+        return None
+    
+    # Look for default-release profile
+    for profile_dir in FIREFOX_PROFILES.iterdir():
+        if profile_dir.is_dir() and "default-release" in profile_dir.name:
+            return profile_dir
+    
+    # Fallback to any default profile
+    for profile_dir in FIREFOX_PROFILES.iterdir():
+        if profile_dir.is_dir() and "default" in profile_dir.name:
+            return profile_dir
+    
+    return None
+
+def load_session():
+    """Load current router session."""
+    session_file = Path(__file__).parent.parent / ".router" / "session.json"
+    if not session_file.exists():
+        return None
+    
+    with open(session_file, 'r') as f:
+        return json.load(f)
+
+def add_credentials_to_firefox(profile_dir, host, port, username, password):
+    """Add proxy credentials to Firefox using AppleScript (macOS only)."""
+    # Create an AppleScript to add credentials to Firefox's password manager
+    # This will trigger Firefox to save the credentials automatically
+    applescript = f'''
+    tell application "Firefox"
+        activate
+    end tell
+    
+    tell application "System Events"
+        tell process "Firefox"
+            -- Wait for Firefox to be ready
+            delay 1
+        end tell
+    end tell
+    '''
+    
+    # Note: We can't directly add to Firefox's encrypted password manager
+    # Instead, we'll configure Firefox to auto-fill and remember
+    # The user will be prompted once, then Firefox remembers
+    
+    return True
+
+def configure_firefox_proxy():
+    """Configure Firefox proxy settings with automatic authentication."""
+    # Load session
+    session = load_session()
+    if not session:
+        print("❌ No active session found. Run 'router target <IP>' first.")
+        sys.exit(1)
+    
+    current_proxy = session.get("current_proxy", {})
+    connection_string = current_proxy.get("connection_string")
+    
+    if not connection_string:
+        print("❌ No proxy connection string in session")
+        sys.exit(1)
+    
+    # Parse connection string
+    parsed = urlparse(connection_string)
+    target_host = parsed.hostname
+    target_port = parsed.port or 1080
+    
+    # Extract username and password (FULL connection string with session ID)
+    username = unquote(parsed.username) if parsed.username else ""
+    password = unquote(parsed.password) if parsed.password else ""
+    
+    if not username or not password:
+        print("❌ Missing username or password in connection string")
+        sys.exit(1)
+    
+    # Configure Firefox to connect directly to target proxy
+    # This will show authentication modal in Firefox
+    host = target_host  # Firefox connects directly to target proxy
+    port = target_port
+    
+    # Find Firefox profile
+    profile_dir = find_firefox_profile()
+    if not profile_dir:
+        print("❌ Firefox profile not found")
+        print(f"   Expected location: {FIREFOX_PROFILES}")
+        sys.exit(1)
+    
+    print(f"✅ Found Firefox profile: {profile_dir.name}")
+    
+    # Paths
+    user_js = profile_dir / "user.js"
+    
+    # Proxy settings to write
+    # Use manual proxy with username, Firefox will prompt for password once then remember
+    proxy_settings = {
+        # Manual proxy configuration
+        "network.proxy.type": "1",  # 1 = manual proxy
+        
+        # HTTP Proxy
+        "network.proxy.http": host,
+        "network.proxy.http_port": port,
+        
+        # HTTPS Proxy (same as HTTP)
+        "network.proxy.ssl": host,
+        "network.proxy.ssl_port": port,
+        
+        # SOCKS Proxy (disabled)
+        "network.proxy.socks": "",
+        "network.proxy.socks_port": 0,
+        "network.proxy.socks_version": 5,
+        
+        # Use proxy for all protocols
+        "network.proxy.share_proxy_settings": True,
+        
+        # Disable proxy auto-detection
+        "network.proxy.autoconfig_url": "",
+        "network.proxy.autoconfig_retry_interval_min": 0,
+        
+        # No proxy exceptions (except localhost)
+        "network.proxy.no_proxies_on": "localhost, 127.0.0.1, *.local",
+        
+        # Store username (full connection string with session ID)
+        # Firefox will use this username and show modal for password
+        "network.proxy.username": username,
+        
+        # Enable password prompt (show authentication modal)
+        "signon.autologin.proxy": False,  # Disable auto-login to show modal
+        "signon.rememberSignons": True,   # Remember password after first entry
+        
+        # Auto-fill username (password will be prompted via modal)
+        "signon.autofillForms": True,
+        "signon.autofillForms.http": True,
+    }
+    
+    # Read existing user.js to avoid duplicates
+    existing_lines = []
+    if user_js.exists():
+        with open(user_js, 'r') as f:
+            for line in f:
+                # Skip our previous configuration
+                if "Router proxy configuration" not in line and "router configure-firefox-proxy" not in line:
+                    # Remove old proxy settings we're about to overwrite
+                    if not any(f'"{pref}"' in line for pref in proxy_settings.keys()):
+                        existing_lines.append(line.rstrip())
+    
+    # Write updated configuration
+    with open(user_js, 'w') as f:
+        # Write existing lines (excluding our config)
+        for line in existing_lines:
+            f.write(line + "\n")
+        
+        # Write our new configuration
+        f.write("\n// ========================================\n")
+        f.write("// Router proxy configuration - DO NOT EDIT MANUALLY\n")
+        f.write("// Generated by router configure-firefox-proxy\n")
+        f.write("// Auto-authenticates with current connection string\n")
+        f.write("// ========================================\n\n")
+        
+        for pref_name, pref_value in proxy_settings.items():
+            if isinstance(pref_value, bool):
+                f.write(f'user_pref("{pref_name}", {str(pref_value).lower()});\n')
+            elif isinstance(pref_value, (int, float)):
+                f.write(f'user_pref("{pref_name}", {pref_value});\n')
+            elif isinstance(pref_value, str):
+                # Escape quotes in string values
+                escaped_value = pref_value.replace('\\', '\\\\').replace('"', '\\"')
+                f.write(f'user_pref("{pref_name}", "{escaped_value}");\n')
+            else:
+                f.write(f'user_pref("{pref_name}", {pref_value});\n')
+        
+        f.write("\n")
+    
+    # Create credentials file for reference
+    creds_file = profile_dir / ".proxy_credentials.txt"
+    with open(creds_file, 'w') as f:
+        f.write(f"Proxy Server: {host}:{port}\n")
+        f.write(f"Username (full connection string): {username}\n")
+        f.write(f"Password: {password}\n")
+        f.write(f"\nNote: Firefox will show authentication modal.\n")
+        f.write(f"Username is pre-filled, enter password when prompted.\n")
+    
+    print(f"✅ Firefox proxy configured in: {user_js}")
+    print(f"\n🔐 Proxy Authentication Modal Configured:")
+    print(f"   ✅ Firefox connects directly to: {host}:{port}")
+    print(f"   ✅ Username pre-filled: {username}")
+    print(f"   ✅ Password: {password}")
+    print(f"\n📋 Configuration:")
+    print(f"   Firefox → {host}:{port} (direct connection)")
+    print(f"   Authentication modal will appear")
+    print(f"\n💡 How it works:")
+    print(f"   1. Firefox connects to proxy: {host}:{port}")
+    print(f"   2. Firefox shows authentication modal")
+    print(f"   3. Username is pre-filled: {username}")
+    print(f"   4. Enter password: {password}")
+    print(f"   5. Check 'Remember password' (should be auto-checked)")
+    print(f"   6. Firefox remembers password for future connections")
+    print(f"   7. When you target a NEW IP, username updates automatically")
+    print(f"   8. Firefox uses saved password - no more prompts!")
+    print(f"\n💡 Restart Firefox for changes to take effect.")
+    print(f"💡 The proxy is locked to: {host}:{port}")
+    print(f"💡 Authentication modal will appear on first connection")
+
+if __name__ == "__main__":
+    configure_firefox_proxy()

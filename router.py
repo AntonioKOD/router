@@ -310,9 +310,70 @@ async def _target_async(ip_address: str, system_wide: bool, keep_alive: bool):
             logger.debug(f"Firefox auto-configuration error: {e}")
             click.echo(f"   ⚠️  Firefox auto-configuration failed (run 'router configure-firefox' manually)")
         
+        # Display prominent connection info box
+        click.echo(f"\n{'='*70}")
+        click.echo(f"📋 FIREFOX CONNECTION INFO - COPY THESE VALUES")
+        click.echo(f"{'='*70}")
+        click.echo(f"\n🔗 COMPLETE PROXY URL (Copy this entire line):")
+        click.echo(f"   {proxy_url}")
+        click.echo(f"\n📋 For Firefox Manual Configuration:")
+        click.echo(f"   Proxy Server: {parsed_proxy.hostname}")
+        click.echo(f"   Port: {parsed_proxy.port}")
+        click.echo(f"   Username: {username_full}")
+        click.echo(f"   Password: {password_full}")
+        click.echo(f"\n📝 Session ID:")
+        click.echo(f"   {selected_proxy['session_id']}")
+        click.echo(f"\n{'='*70}")
         click.echo(f"\n💡 Use 'router status' to check connection")
         click.echo(f"💡 Use 'router disconnect' to disconnect")
+        click.echo(f"\n⚠️  IMPORTANT: If Firefox is on another machine, update Firefox with new username!")
+        click.echo(f"   The username changed because the IP changed.")
+        click.echo(f"   See UPDATE_FIREFOX_WHEN_IP_CHANGES.md for instructions.")
+        click.echo(f"\n⚠️  IMPORTANT: If Firefox is on another machine, update Firefox with new username!")
+        click.echo(f"   The username changed because the IP changed.")
+        click.echo(f"   See UPDATE_FIREFOX_WHEN_IP_CHANGES.md for instructions.")
 
+    except RuntimeError as e:
+        error_msg = str(e)
+        logger.error(f"Error in target command: {error_msg}", exc_info=True)
+        click.echo(f"❌ Error: {error_msg}", err=True)
+        
+        # If it's a proxy connection error, provide troubleshooting tips
+        if "No working proxies found" in error_msg or "All proxy tests failed" in error_msg:
+            # Check if it's an authentication error (407)
+            is_auth_error = "407" in error_msg or "Proxy Authentication Required" in error_msg or "your_password" in error_msg
+            
+            if is_auth_error:
+                click.echo(f"\n🔐 AUTHENTICATION ERROR DETECTED:", err=True)
+                click.echo(f"   The proxy is rejecting your credentials.", err=True)
+                click.echo(f"\n   Common causes:", err=True)
+                click.echo(f"   1. ❌ Password in .env file is still 'your_password' (placeholder)", err=True)
+                click.echo(f"   2. ❌ Wrong username or password", err=True)
+                click.echo(f"   3. ❌ Account suspended or expired", err=True)
+                click.echo(f"\n   Fix:", err=True)
+                click.echo(f"   1. Open your .env file:", err=True)
+                click.echo(f"      nano .env", err=True)
+                click.echo(f"   2. Replace 'your_password' with your actual AnyIP.io password", err=True)
+                click.echo(f"   3. Make sure ANYIP_USERNAME matches your AnyIP.io username", err=True)
+                click.echo(f"   4. Save and try again", err=True)
+            else:
+                click.echo(f"\n💡 Troubleshooting:", err=True)
+                click.echo(f"   1. Check your internet connection", err=True)
+                click.echo(f"   2. Verify AnyIP.io credentials in .env file", err=True)
+                click.echo(f"   3. Check if AnyIP.io service is accessible", err=True)
+                click.echo(f"   4. Try increasing timeout or testing manually:", err=True)
+                click.echo(f"      python3 diagnose_proxy.py", err=True)
+            
+            if "errors" in error_msg.lower() or "failed" in error_msg.lower() and not is_auth_error:
+                # Extract and show specific errors if available
+                lines = error_msg.split('\n')
+                if len(lines) > 1:
+                    click.echo(f"\n   Detailed errors:", err=True)
+                    for line in lines[1:]:
+                        click.echo(f"     {line}", err=True)
+        
+        import sys
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Error in target command: {e}", exc_info=True)
         click.echo(f"❌ Error: {e}", err=True)
@@ -413,6 +474,29 @@ async def _connect_async(location: str, country: str, system_wide: bool):
 
         click.echo(f"\n🌍 Router is now ACTIVE")
         click.echo(f"📡 Connected to: {country_code}")
+        
+        # Display prominent connection info box
+        from urllib.parse import urlparse, unquote
+        parsed_proxy = urlparse(proxy_url)
+        username_full = unquote(parsed_proxy.username) if parsed_proxy.username else ""
+        password_full = unquote(parsed_proxy.password) if parsed_proxy.password else ""
+        
+        click.echo(f"\n{'='*70}")
+        click.echo(f"📋 FIREFOX CONNECTION INFO - COPY THESE VALUES")
+        click.echo(f"{'='*70}")
+        click.echo(f"\n🔗 COMPLETE PROXY URL (Copy this entire line):")
+        click.echo(f"   {proxy_url}")
+        click.echo(f"\n📋 For Firefox Manual Configuration:")
+        click.echo(f"   Proxy Server: {parsed_proxy.hostname}")
+        click.echo(f"   Port: {parsed_proxy.port}")
+        click.echo(f"   Username: {username_full}")
+        click.echo(f"   Password: {password_full}")
+        click.echo(f"\n📝 Session ID:")
+        click.echo(f"   {selected_proxy['session_id']}")
+        click.echo(f"\n{'='*70}")
+        click.echo(f"\n⚠️  IMPORTANT: If Firefox is on another machine, update Firefox with new username!")
+        click.echo(f"   The username changed because the location changed.")
+        click.echo(f"   See UPDATE_FIREFOX_WHEN_IP_CHANGES.md for instructions.")
 
     except Exception as e:
         logger.error(f"Error in connect command: {e}", exc_info=True)
@@ -673,6 +757,54 @@ async def _geolocate_async(ip_address: str):
         logger.error(f"Error in geolocate command: {e}", exc_info=True)
         click.echo(f"❌ Error: {e}", err=True)
         sys.exit(1)
+
+
+@cli.command(name="firefox-credentials")
+def firefox_credentials():
+    """Get current Firefox credentials for updating remote Firefox."""
+    try:
+        config = get_config()
+        router_dir = config.router_dir
+        session_manager = SessionManager(router_dir)
+
+        session = session_manager.load_session()
+        if not session or session.get("status") != "active":
+            click.echo("❌ No active proxy connection")
+            click.echo("   Use 'router target <IP>' or 'router connect <location>' first")
+            return
+
+        current_proxy = session.get("current_proxy", {})
+        connection_string = current_proxy.get("connection_string")
+
+        if not connection_string:
+            click.echo("❌ No proxy connection string found")
+            return
+
+        from urllib.parse import urlparse, unquote
+        parsed = urlparse(connection_string)
+        username_full = unquote(parsed.username) if parsed.username else ""
+        password_full = unquote(parsed.password) if parsed.password else ""
+
+        click.echo("\n" + "="*70)
+        click.echo("📋 FIREFOX CREDENTIALS - Copy to Update Firefox")
+        click.echo("="*70)
+        click.echo(f"\nProxy Server: {parsed.hostname}")
+        click.echo(f"Port: {parsed.port}")
+        click.echo(f"\nUsername (UPDATE THIS in Firefox):")
+        click.echo(f"   {username_full}")
+        click.echo(f"\nPassword (stays the same):")
+        click.echo(f"   {password_full}")
+        click.echo("\n" + "="*70)
+        click.echo("\n💡 To update Firefox:")
+        click.echo("   1. Go to: about:logins")
+        click.echo("   2. Find proxy entry")
+        click.echo("   3. Edit username → Paste new username above")
+        click.echo("   4. Save and restart Firefox")
+        click.echo("\n   Or see: UPDATE_FIREFOX_WHEN_IP_CHANGES.md")
+
+    except Exception as e:
+        logger.error(f"Error getting Firefox credentials: {e}", exc_info=True)
+        click.echo(f"❌ Error: {e}", err=True)
 
 
 @cli.command(name="keep-alive-status")

@@ -134,14 +134,39 @@ class ProxySelector:
                 self.logger.warning(f"Proxy test failed for {level} level: {e}")
 
         # Step 3: Select best proxy based on scores
+        # Collect error details from all failed tests first
+        error_details = []
+        for result in results:
+            test_result = result.get("test_result", {})
+            if not test_result.get("working"):
+                error = test_result.get("error", "Unknown error")
+                errors = test_result.get("errors", [])
+                level = result.get("level", "unknown")
+                if errors:
+                    error_details.append(f"{level} level: {errors[0]}")
+                elif error:
+                    error_details.append(f"{level} level: {error}")
+        
         if not results:
-            raise RuntimeError("All proxy tests failed")
+            error_msg = "All proxy tests failed"
+            if error_details:
+                error_msg += f"\nErrors: {'; '.join(error_details)}"
+            raise RuntimeError(error_msg)
 
         # Score each result
         scored_results = []
+        failed_proxies = []
         for result in results:
             test_result = result["test_result"]
             if not test_result.get("working"):
+                # Collect failure details
+                error = test_result.get("error", "Unknown error")
+                errors = test_result.get("errors", [])
+                level = result.get("level", "unknown")
+                if errors:
+                    failed_proxies.append(f"{level} level: {errors[0]}")
+                elif error:
+                    failed_proxies.append(f"{level} level: {error}")
                 continue
 
             # Base score from location match
@@ -168,7 +193,10 @@ class ProxySelector:
             )
 
         if not scored_results:
-            raise RuntimeError("No working proxies found")
+            error_msg = "No working proxies found"
+            if failed_proxies:
+                error_msg += f"\nFailed proxies: {'; '.join(failed_proxies)}"
+            raise RuntimeError(error_msg)
 
         # Sort by total score (descending)
         scored_results.sort(key=lambda x: x["total_score"], reverse=True)

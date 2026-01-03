@@ -37,6 +37,14 @@ class AnyIPConfig:
             raise ValueError(
                 "ANYIP_USERNAME and ANYIP_PASSWORD must be set in environment variables or .env file"
             )
+        
+        # Check if password is still the placeholder value
+        if password.lower() in ["your_password", "your_password_here", "password", ""]:
+            raise ValueError(
+                f"ANYIP_PASSWORD appears to be a placeholder value. Please set your actual AnyIP.io password in the .env file.\n"
+                f"Current value: '{password}'\n"
+                f"Edit .env file and replace with your real password from your AnyIP.io account."
+            )
 
         if not account_id:
             raise ValueError(

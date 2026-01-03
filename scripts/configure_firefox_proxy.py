@@ -137,13 +137,18 @@ def configure_firefox_proxy():
         # Firefox will use this username and show modal for password
         "network.proxy.username": username,
         
-        # Enable password prompt (show authentication modal)
-        "signon.autologin.proxy": False,  # Disable auto-login to show modal
+        # Enable password saving and auto-login
+        "signon.autologin.proxy": True,   # Enable auto-login for proxy
         "signon.rememberSignons": True,   # Remember password after first entry
+        "signon.storeWhenAutocompleteOff": True,  # Store even if autocomplete is off
         
         # Auto-fill username (password will be prompted via modal)
         "signon.autofillForms": True,
         "signon.autofillForms.http": True,
+        
+        # Additional settings to help Firefox save proxy credentials
+        "signon.privateBrowsingCapture.enabled": False,  # Allow saving in private mode
+        "network.auth.subresource-http-auth-allow": True,  # Allow HTTP auth
     }
     
     # Read existing user.js to avoid duplicates

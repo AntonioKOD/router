@@ -110,6 +110,7 @@ class ConnectionTester:
 
         start_time = time.time()
 
+        errors = []
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=timeout)
         ) as session:
@@ -135,18 +136,48 @@ class ConnectionTester:
                                     "ip_address": ip_address,
                                     "latency": latency,
                                 }
+                        else:
+                            error_msg = f"HTTP {response.status} from {test_url}"
+                            errors.append(error_msg)
+                            self.logger.warning(f"Proxy test failed: {error_msg}")
                 except asyncio.TimeoutError:
-                    self.logger.debug(f"Timeout testing {test_url}")
+                    error_msg = f"Timeout connecting to {test_url} (>{timeout}s)"
+                    errors.append(error_msg)
+                    self.logger.warning(f"Proxy test timeout: {test_url}")
+                    continue
+                except aiohttp.ClientProxyConnectionError as e:
+                    error_msg = f"Proxy connection error: {str(e)}"
+                    errors.append(error_msg)
+                    self.logger.warning(f"Proxy connection failed: {error_msg}")
+                    continue
+                except aiohttp.ClientConnectorError as e:
+                    error_msg = f"Connection error: {str(e)}"
+                    errors.append(error_msg)
+                    self.logger.warning(f"Connection failed: {error_msg}")
+                    continue
+                except aiohttp.ClientError as e:
+                    error_msg = f"Client error: {str(e)}"
+                    errors.append(error_msg)
+                    self.logger.warning(f"Client error: {error_msg}")
                     continue
                 except Exception as e:
-                    self.logger.debug(f"Error testing {test_url}: {e}")
+                    error_msg = f"Unexpected error: {type(e).__name__}: {str(e)}"
+                    errors.append(error_msg)
+                    self.logger.warning(f"Proxy test error: {error_msg}")
                     continue
 
-            return {
-                "working": False,
-                "error": "All test URLs failed",
-                "latency": (time.time() - start_time) * 1000,
-            }
+        # Return detailed error information
+        error_summary = "All test URLs failed"
+        if errors:
+            # Get the most common or first error
+            error_summary = errors[0] if len(errors) == 1 else f"{errors[0]} (and {len(errors)-1} more)"
+        
+        return {
+            "working": False,
+            "error": error_summary,
+            "errors": errors,
+            "latency": (time.time() - start_time) * 1000,
+        }
 
     def _calculate_location_match(
         self, target: LocationData, actual: LocationData

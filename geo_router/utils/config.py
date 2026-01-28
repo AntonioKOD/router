@@ -76,10 +76,56 @@ class ProtonVPNConfig:
 
 
 @dataclass
+class ABCProxyConfig:
+    """ABCProxy configuration (optional)."""
+    username: Optional[str] = None
+    password: Optional[str] = None
+    proxy_server: str = "proxy.abcproxy.com"
+    port: int = 4951  # ABCProxy default port is 4951
+
+    @classmethod
+    def from_env(cls) -> "ABCProxyConfig":
+        """Load ABCProxy configuration from environment variables."""
+        username = os.getenv("ABCPROXY_USERNAME")
+        password = os.getenv("ABCPROXY_PASSWORD")
+        
+        # Proxy server can be account-specific like: 57b2c51da2f87012.abcproxy.vip
+        proxy_server = os.getenv("ABCPROXY_PROXY_SERVER", "proxy.abcproxy.com")
+        
+        # Port can be account-specific (e.g., 7980) or default 4951
+        port_str = os.getenv("ABCPROXY_PORT", "4951")
+        
+        # If proxy_server contains port (format: hostname:port), extract it
+        if ":" in proxy_server:
+            parts = proxy_server.rsplit(":", 1)
+            proxy_server = parts[0]
+            if len(parts) > 1:
+                try:
+                    port_str = parts[1]
+                except (ValueError, IndexError):
+                    pass
+        
+        port = int(port_str)
+        
+        # ABCProxy is optional, so don't raise errors if not configured
+        return cls(
+            username=username,
+            password=password,
+            proxy_server=proxy_server,
+            port=port,
+        )
+    
+    def is_configured(self) -> bool:
+        """Check if ABCProxy is properly configured."""
+        return bool(self.username and self.password)
+
+
+@dataclass
 class RouterConfig:
     """Main router configuration."""
     anyip: AnyIPConfig
     protonvpn: ProtonVPNConfig
+    abcproxy: ABCProxyConfig
     router_dir: Path
     config_file: Optional[Path] = None
 
@@ -106,9 +152,13 @@ class RouterConfig:
         # Load ProtonVPN config (optional)
         protonvpn_config = ProtonVPNConfig.from_env()
 
+        # Load ABCProxy config (optional)
+        abcproxy_config = ABCProxyConfig.from_env()
+
         return cls(
             anyip=anyip_config,
             protonvpn=protonvpn_config,
+            abcproxy=abcproxy_config,
             router_dir=router_dir,
             config_file=config_file if config_file.exists() else None,
         )

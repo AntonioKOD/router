@@ -1,1 +1,1 @@
-"""Integration modules for AnyIP.io and ProtonVPN."""
+"""Integration modules for AnyIP.io, ABCProxy, and ProtonVPN."""

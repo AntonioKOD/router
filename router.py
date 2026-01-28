@@ -13,6 +13,7 @@ from geo_router.utils.session_manager import SessionManager
 from geo_router.utils.system_proxy import SystemProxyManager
 from geo_router.utils.proxy_keeper import ProxyKeeper
 from geo_router.integrations.anyip_client import AnyIPClient
+from geo_router.integrations.abcproxy_client import ABCProxyClient
 from geo_router.core.proxy_selector import ProxySelector
 from geo_router.core.geolocation_engine import GeolocationEngine
 from geo_router.core.connection_tester import ConnectionTester
@@ -41,23 +42,42 @@ def cli():
     default=False,
     help="Keep proxy active and monitor session (runs in background)",
 )
-def target(ip_address: str, system_wide: bool, keep_alive: bool):
+@click.option(
+    "--provider",
+    type=click.Choice(["anyip", "abcproxy"], case_sensitive=False),
+    default="anyip",
+    help="Proxy provider to use (default: anyip)",
+)
+def target(ip_address: str, system_wide: bool, keep_alive: bool, provider: str):
     """Target a specific IP address and connect to matching proxy."""
-    asyncio.run(_target_async(ip_address, system_wide, keep_alive))
+    asyncio.run(_target_async(ip_address, system_wide, keep_alive, provider))
 
 
-async def _target_async(ip_address: str, system_wide: bool, keep_alive: bool):
+async def _target_async(ip_address: str, system_wide: bool, keep_alive: bool, provider: str = "anyip"):
     """Async implementation of target command."""
     try:
-        logger.info(f"Targeting IP: {ip_address}")
+        logger.info(f"Targeting IP: {ip_address} with provider: {provider}")
 
         # Load configuration
         config = get_config()
         router_dir = config.router_dir
 
-        # Initialize components
-        anyip_client = AnyIPClient(config.anyip)
-        proxy_selector = ProxySelector(anyip_client)
+        # Initialize proxy client based on provider
+        provider_lower = provider.lower()
+        if provider_lower == "abcproxy":
+            if not config.abcproxy.is_configured():
+                raise ValueError(
+                    "ABCProxy is not configured. Please set ABCPROXY_USERNAME and ABCPROXY_PASSWORD in your .env file."
+                )
+            proxy_client = ABCProxyClient(config.abcproxy)
+            provider_name = "ABCProxy"
+        else:  # default to anyip
+            proxy_client = AnyIPClient(config.anyip)
+            provider_name = "AnyIP"
+        
+        click.echo(f"📡 Using provider: {provider_name}")
+        
+        proxy_selector = ProxySelector(proxy_client)
         session_manager = SessionManager(router_dir)
         system_proxy = SystemProxyManager()
 
@@ -149,6 +169,7 @@ async def _target_async(ip_address: str, system_wide: bool, keep_alive: bool):
                 "location": selected_proxy["test_result"].get("location"),
             },
             status="active",
+            provider=provider_name.lower(),
         )
 
         session_manager.save_active_proxy(selected_proxy)
@@ -393,23 +414,42 @@ async def _target_async(ip_address: str, system_wide: bool, keep_alive: bool):
     default=False,
     help="Configure system-wide proxy (requires admin on macOS)",
 )
-def connect(location: str, country: str, system_wide: bool):
+@click.option(
+    "--provider",
+    type=click.Choice(["anyip", "abcproxy"], case_sensitive=False),
+    default="anyip",
+    help="Proxy provider to use (default: anyip)",
+)
+def connect(location: str, country: str, system_wide: bool, provider: str):
     """Connect to a specific location (city/country)."""
-    asyncio.run(_connect_async(location, country, system_wide))
+    asyncio.run(_connect_async(location, country, system_wide, provider))
 
 
-async def _connect_async(location: str, country: str, system_wide: bool):
+async def _connect_async(location: str, country: str, system_wide: bool, provider: str = "anyip"):
     """Async implementation of connect command."""
     try:
-        logger.info(f"Connecting to location: {location}")
+        logger.info(f"Connecting to location: {location} with provider: {provider}")
 
         # Load configuration
         config = get_config()
         router_dir = config.router_dir
 
-        # Initialize components
-        anyip_client = AnyIPClient(config.anyip)
-        proxy_selector = ProxySelector(anyip_client)
+        # Initialize proxy client based on provider
+        provider_lower = provider.lower()
+        if provider_lower == "abcproxy":
+            if not config.abcproxy.is_configured():
+                raise ValueError(
+                    "ABCProxy is not configured. Please set ABCPROXY_USERNAME and ABCPROXY_PASSWORD in your .env file."
+                )
+            proxy_client = ABCProxyClient(config.abcproxy)
+            provider_name = "ABCProxy"
+        else:  # default to anyip
+            proxy_client = AnyIPClient(config.anyip)
+            provider_name = "AnyIP"
+        
+        click.echo(f"📡 Using provider: {provider_name}")
+        
+        proxy_selector = ProxySelector(proxy_client)
         session_manager = SessionManager(router_dir)
         system_proxy = SystemProxyManager()
 
@@ -468,6 +508,7 @@ async def _connect_async(location: str, country: str, system_wide: bool):
                 "location": selected_proxy["test_result"].get("location"),
             },
             status="active",
+            provider=provider_name.lower(),
         )
 
         session_manager.save_active_proxy(selected_proxy)
@@ -700,6 +741,38 @@ async def _test_async():
 def configure_firefox():
     """Configure Firefox to use the active proxy (locks proxy settings)."""
     try:
+        # Check current session first
+        config = get_config()
+        router_dir = config.router_dir
+        session_manager = SessionManager(router_dir)
+        session = session_manager.load_session()
+        
+        if session:
+            provider = session.get("provider", "anyip")
+            click.echo(f"📡 Current session provider: {provider.upper()}")
+            connection_string = session.get("current_proxy", {}).get("connection_string", "")
+            if connection_string:
+                from urllib.parse import urlparse
+                parsed = urlparse(connection_string)
+                click.echo(f"   Proxy server: {parsed.hostname}:{parsed.port}")
+                if provider == "abcproxy" and "abcproxy" not in connection_string.lower():
+                    click.echo("\n   ⚠️  WARNING: Provider mismatch detected!")
+                    click.echo("   The session shows ABCProxy but connection string is for a different provider.")
+                    click.echo("   Please re-run: router target <IP> --provider abcproxy")
+                    click.echo("   Then run: router configure-firefox")
+                    sys.exit(1)
+                elif provider == "anyip" and "anyip" not in connection_string.lower():
+                    click.echo("\n   ⚠️  WARNING: Provider mismatch detected!")
+                    click.echo("   The session shows AnyIP but connection string is for a different provider.")
+                    click.echo("   Please re-run: router target <IP> --provider anyip")
+                    click.echo("   Then run: router configure-firefox")
+                    sys.exit(1)
+        else:
+            click.echo("❌ No active session found.")
+            click.echo("   Run: router target <IP> --provider <provider>")
+            click.echo("   Then run: router configure-firefox")
+            sys.exit(1)
+        
         import subprocess
         script_path = Path(__file__).parent / "scripts" / "configure_firefox_proxy.py"
         
@@ -707,6 +780,7 @@ def configure_firefox():
             click.echo("❌ Firefox configuration script not found")
             sys.exit(1)
         
+        click.echo("\n🔧 Configuring Firefox with current proxy settings...")
         result = subprocess.run(
             [sys.executable, str(script_path)],
             capture_output=True,
@@ -719,6 +793,13 @@ def configure_firefox():
         
         if result.returncode != 0:
             sys.exit(result.returncode)
+        
+        click.echo("\n💡 IMPORTANT: If Firefox still asks for old AnyIP credentials:")
+        click.echo("   1. Firefox → Preferences → Privacy & Security → Saved Logins")
+        click.echo("   2. Search for 'proxy' or 'anyip'")
+        click.echo("   3. Remove all saved proxy passwords")
+        click.echo("   4. Restart Firefox")
+        click.echo("   5. Enter the new password when Firefox prompts")
             
     except Exception as e:
         logger.error(f"Error configuring Firefox: {e}", exc_info=True)
@@ -855,6 +936,82 @@ def keep_alive_status():
 
     except Exception as e:
         logger.error(f"Error in keep-alive-status command: {e}", exc_info=True)
+        click.echo(f"❌ Error: {e}", err=True)
+        sys.exit(1)
+
+
+@cli.command(name="switch-provider")
+@click.option(
+    "--provider",
+    type=click.Choice(["anyip", "abcproxy"], case_sensitive=False),
+    required=True,
+    help="Provider to switch to (anyip or abcproxy)",
+)
+@click.option(
+    "--keep-alive",
+    is_flag=True,
+    default=False,
+    help="Keep proxy active and monitor session (runs in background)",
+)
+def switch_provider(provider: str, keep_alive: bool):
+    """Switch between AnyIP and ABCProxy providers using current session target."""
+    asyncio.run(_switch_provider_async(provider, keep_alive))
+
+
+async def _switch_provider_async(provider: str, keep_alive: bool):
+    """Async implementation of switch-provider command."""
+    try:
+        config = get_config()
+        router_dir = config.router_dir
+        session_manager = SessionManager(router_dir)
+        
+        # Load current session
+        session = session_manager.load_session()
+        if not session or session.get("status") != "active":
+            click.echo("❌ No active session found")
+            click.echo("   Use 'router target <IP> --provider <provider>' first")
+            sys.exit(1)
+        
+        current_provider = session.get("provider", "anyip")
+        target_provider = provider.lower()
+        
+        if current_provider == target_provider:
+            click.echo(f"ℹ️  Already using {target_provider.upper()} provider")
+            click.echo("   No switch needed")
+            return
+        
+        click.echo(f"🔄 Switching from {current_provider.upper()} to {target_provider.upper()}...")
+        
+        # Get target from current session
+        target_ip = session.get("target_ip")
+        target_location = session.get("target_location", {})
+        
+        if target_ip:
+            # Re-target the same IP with new provider
+            click.echo(f"   Re-targeting IP: {target_ip} with {target_provider.upper()}")
+            await _target_async(target_ip, False, keep_alive, target_provider)
+        elif target_location:
+            # Re-connect to the same location with new provider
+            country_code = target_location.get("country_code", "")
+            city = target_location.get("city", "")
+            state = target_location.get("state", "")
+            
+            if country_code:
+                location_str = city if city else state if state else country_code
+                click.echo(f"   Re-connecting to: {location_str}, {country_code} with {target_provider.upper()}")
+                await _connect_async(location_str, country_code, False, target_provider)
+            else:
+                click.echo("❌ Cannot switch: No valid target location found in session")
+                sys.exit(1)
+        else:
+            click.echo("❌ Cannot switch: No target IP or location found in session")
+            click.echo("   Use 'router target <IP> --provider <provider>' or 'router connect <location> --provider <provider>'")
+            sys.exit(1)
+        
+        click.echo(f"\n✅ Successfully switched to {target_provider.upper()} provider")
+        
+    except Exception as e:
+        logger.error(f"Error in switch-provider command: {e}", exc_info=True)
         click.echo(f"❌ Error: {e}", err=True)
         sys.exit(1)
 

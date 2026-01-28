@@ -111,6 +111,14 @@ class ConnectionTester:
         start_time = time.time()
 
         errors = []
+        # Parse connection string to log server info
+        from urllib.parse import urlparse
+        try:
+            parsed = urlparse(connection_string)
+            self.logger.debug(f"Connecting to proxy server: {parsed.hostname}:{parsed.port}")
+        except:
+            pass
+        
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=timeout)
         ) as session:
@@ -158,6 +166,18 @@ class ConnectionTester:
                 except aiohttp.ClientError as e:
                     error_msg = f"Client error: {str(e)}"
                     errors.append(error_msg)
+                    # Log more details for connection reset errors
+                    if "Connection reset" in str(e) or "Errno 54" in str(e):
+                        try:
+                            parsed = urlparse(connection_string)
+                            self.logger.warning(f"Connection reset by proxy server {parsed.hostname}:{parsed.port}")
+                            self.logger.warning("This usually means:")
+                            self.logger.warning("  1. Proxy server is rejecting the connection")
+                            self.logger.warning("  2. IP address needs to be whitelisted")
+                            self.logger.warning("  3. Wrong proxy server address/port")
+                            self.logger.warning("  4. Invalid credentials")
+                        except:
+                            pass
                     self.logger.warning(f"Client error: {error_msg}")
                     continue
                 except Exception as e:

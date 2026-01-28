@@ -1,12 +1,12 @@
 """Proxy selector with location matching and scoring logic."""
 
 import asyncio
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Union
 
 from geo_router.core.geolocation_engine import GeolocationEngine, LocationData
 from geo_router.core.connection_tester import ConnectionTester
 from geo_router.integrations.anyip_client import AnyIPClient
-from geo_router.utils.config import AnyIPConfig
+from geo_router.integrations.abcproxy_client import ABCProxyClient
 from geo_router.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -15,14 +15,14 @@ logger = get_logger(__name__)
 class ProxySelector:
     """Select and test proxies based on location matching."""
 
-    def __init__(self, anyip_client: AnyIPClient):
+    def __init__(self, proxy_client: Union[AnyIPClient, ABCProxyClient]):
         """
         Initialize proxy selector.
 
         Args:
-            anyip_client: AnyIP.io client instance
+            proxy_client: Proxy client instance (AnyIPClient or ABCProxyClient)
         """
-        self.anyip_client = anyip_client
+        self.proxy_client = proxy_client
         self.logger = logger
 
     async def select_proxy_for_ip(
@@ -83,39 +83,115 @@ class ProxySelector:
         # Try different levels: city, state, country
         proxy_candidates = []
 
-        # City-level proxy (if city available)
-        if target_location.city and target_location.state:
-            proxy_info = self.anyip_client.get_proxy_url(
+        # Special handling for ABCProxy: if username already has zone parameters and region matches,
+        # use it directly without trying city/state variations (they might not be supported)
+        if isinstance(self.proxy_client, ABCProxyClient):
+            # Check if username has zone parameters and region matches
+            username = self.proxy_client.config.username
+            if "-zone-" in username and "region-" in username:
+                # Extract region from username
+                zone_part = username.split("-zone-", 1)[1]
+                region_idx = zone_part.find("region-")
+                if region_idx >= 0:
+                    region_part = zone_part[region_idx + len("region-"):]
+                    existing_region = region_part.split("-")[0].upper()
+                    if existing_region == target_location.country_code.upper():
+                        # Region matches - try city/state with zone-duration format first for better proximity
+                        # If that fails, fall back to username as-is
+                        self.logger.info(f"ABCProxy: Region matches ({existing_region})")
+                        
+                        # Try city/state level with zone-duration format (might work for better proximity)
+                        if target_location.city and target_location.state:
+                            self.logger.info(f"Trying city-level proxy with zone-duration format for better proximity")
+                            proxy_info_city = self.proxy_client.get_proxy_url(
+                                country_code=target_location.country_code,
+                                city=target_location.city,
+                                state=target_location.state,
+                                session_id=session_id,
+                            )
+                            proxy_candidates.append(("city", proxy_info_city))
+                        
+                        # Try state level
+                        if target_location.state:
+                            self.logger.info(f"Trying state-level proxy with zone-duration format")
+                            proxy_info_state = self.proxy_client.get_proxy_url(
+                                country_code=target_location.country_code,
+                                state=target_location.state,
+                                session_id=session_id,
+                            )
+                            proxy_candidates.append(("state", proxy_info_state))
+                        
+                        # Fallback: use username as-is (we know this works)
+                        self.logger.info(f"Adding country-level fallback (username as-is)")
+                        proxy_info = self.proxy_client.get_proxy_url(
+                            country_code="",  # Empty = use username as-is
+                            session_id=session_id,
+                        )
+                        proxy_candidates.append(("country", proxy_info))
+                    else:
+                        # Region doesn't match - need to rebuild, but only try country level
+                        self.logger.info(f"ABCProxy: Region mismatch ({existing_region} vs {target_location.country_code}), rebuilding")
+                        proxy_info = self.proxy_client.get_proxy_url(
+                            country_code=target_location.country_code,
+                            session_id=session_id,
+                        )
+                        proxy_candidates.append(("country", proxy_info))
+                else:
+                    # No region in username - try country level
+                    proxy_info = self.proxy_client.get_proxy_url(
+                        country_code=target_location.country_code,
+                        session_id=session_id,
+                    )
+                    proxy_candidates.append(("country", proxy_info))
+            else:
+                # Username doesn't have zone parameters - build from scratch
+                # Only try country level for ABCProxy (city/state might not work)
+                proxy_info = self.proxy_client.get_proxy_url(
+                    country_code=target_location.country_code,
+                    session_id=session_id,
+                )
+                proxy_candidates.append(("country", proxy_info))
+        else:
+            # For AnyIP, try all levels (city, state, country)
+            # City-level proxy (if city available) - highest priority for proximity
+            if target_location.city and target_location.state:
+                proxy_info = self.proxy_client.get_proxy_url(
+                    country_code=target_location.country_code,
+                    city=target_location.city,
+                    state=target_location.state,
+                    session_id=session_id,
+                )
+                proxy_candidates.append(("city", proxy_info))
+
+            # State-level proxy - good balance of specificity and availability
+            if target_location.state:
+                proxy_info = self.proxy_client.get_proxy_url(
+                    country_code=target_location.country_code,
+                    state=target_location.state,
+                    session_id=session_id,
+                )
+                proxy_candidates.append(("state", proxy_info))
+
+            # Country-level proxy (fallback) - least specific but most likely to work
+            proxy_info = self.proxy_client.get_proxy_url(
                 country_code=target_location.country_code,
-                city=target_location.city,
-                state=target_location.state,
                 session_id=session_id,
             )
-            proxy_candidates.append(("city", proxy_info))
-
-        # State-level proxy
-        if target_location.state:
-            proxy_info = self.anyip_client.get_proxy_url(
-                country_code=target_location.country_code,
-                state=target_location.state,
-                session_id=session_id,
-            )
-            proxy_candidates.append(("state", proxy_info))
-
-        # Country-level proxy (fallback)
-        proxy_info = self.anyip_client.get_proxy_url(
-            country_code=target_location.country_code,
-            session_id=session_id,
-        )
-        proxy_candidates.append(("country", proxy_info))
+            proxy_candidates.append(("country", proxy_info))
+        
+        # Log what we're testing
+        self.logger.info(f"Testing {len(proxy_candidates)} proxy candidates: {[level for level, _ in proxy_candidates]}")
 
         # Step 2: Test proxies concurrently
         tester = ConnectionTester()
         test_tasks = []
 
+        # Use longer timeout for ABCProxy (it can be slower)
+        timeout = 25 if isinstance(self.proxy_client, ABCProxyClient) else 15
+
         for level, proxy_info in proxy_candidates[:max_tests]:
             connection_string = proxy_info["connection_string"]
-            task = tester.test_proxy(connection_string, target_location)
+            task = tester.test_proxy(connection_string, target_location, timeout=timeout)
             test_tasks.append((level, proxy_info, task))
 
         # Wait for all tests to complete
@@ -195,7 +271,13 @@ class ProxySelector:
         if not scored_results:
             error_msg = "No working proxies found"
             if failed_proxies:
-                error_msg += f"\nFailed proxies: {'; '.join(failed_proxies)}"
+                error_msg += f"\nFailed proxies: {'; '.join(failed_proxies[:3])}"  # Limit to first 3 errors
+            if isinstance(self.proxy_client, ABCProxyClient):
+                error_msg += "\n\n💡 ABCProxy troubleshooting:"
+                error_msg += "\n   1. Check if your IP is whitelisted in ABCProxy dashboard"
+                error_msg += "\n   2. Verify ABCPROXY_PROXY_SERVER is set correctly in .env"
+                error_msg += "\n   3. Try using username as-is (no location targeting)"
+                error_msg += "\n   4. Check ABCProxy dashboard for account-specific proxy server"
             raise RuntimeError(error_msg)
 
         # Sort by total score (descending)
@@ -249,7 +331,7 @@ class ProxySelector:
         )
 
         # Get proxy URL
-        proxy_info = self.anyip_client.get_proxy_url(
+        proxy_info = self.proxy_client.get_proxy_url(
             country_code=country_code,
             city=city,
             state=state,

@@ -33,6 +33,7 @@ class SessionManager:
         target_location: Optional[Dict[str, Any]] = None,
         current_proxy: Optional[Dict[str, Any]] = None,
         status: str = "active",
+        provider: Optional[str] = None,
     ) -> None:
         """
         Save session state to file.
@@ -43,6 +44,7 @@ class SessionManager:
             target_location: Target location data (optional)
             current_proxy: Current proxy information (optional)
             status: Session status (active/inactive)
+            provider: Proxy provider name (e.g., "anyip", "abcproxy")
         """
         session_data = {
             "session_id": session_id,
@@ -50,6 +52,7 @@ class SessionManager:
             "target_location": target_location,
             "current_proxy": current_proxy,
             "status": status,
+            "provider": provider,
             "connected_at": datetime.now().isoformat(),
             "last_updated": datetime.now().isoformat(),
         }
@@ -134,6 +137,7 @@ class SessionManager:
                 target_location=session.get("target_location"),
                 current_proxy=session.get("current_proxy"),
                 status=session.get("status", "active"),
+                provider=session.get("provider"),
             )
 
 

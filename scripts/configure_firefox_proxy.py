@@ -7,6 +7,9 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlparse, unquote
 
+# Global to store current provider
+current_provider = "anyip"
+
 # Firefox profile directory
 FIREFOX_PROFILES = Path.home() / "Library/Application Support/Firefox/Profiles"
 
@@ -34,7 +37,29 @@ def load_session():
         return None
     
     with open(session_file, 'r') as f:
-        return json.load(f)
+        session = json.load(f)
+    
+    # Check if session has provider info
+    provider = session.get("provider", "anyip")
+    
+    # Verify the connection string matches the provider
+    connection_string = session.get("current_proxy", {}).get("connection_string", "")
+    if connection_string:
+        # Check if connection string matches provider
+        if provider == "abcproxy":
+            # ABCProxy uses abcproxy.com or abcproxy.vip domains
+            if "abcproxy" not in connection_string.lower():
+                print(f"⚠️  Warning: Session provider is '{provider}' but connection string doesn't match")
+                print(f"   Connection string: {connection_string[:80]}...")
+                print(f"   This might be an old AnyIP session. Re-run 'router target <IP> --provider abcproxy'")
+        elif provider == "anyip":
+            # AnyIP uses anyip.io domains
+            if "anyip" not in connection_string.lower():
+                print(f"⚠️  Warning: Session provider is '{provider}' but connection string doesn't match")
+                print(f"   Connection string: {connection_string[:80]}...")
+                print(f"   This might be an old session. Re-run 'router target <IP> --provider {provider}'")
+    
+    return session
 
 def add_credentials_to_firefox(profile_dir, host, port, username, password):
     """Add proxy credentials to Firefox using AppleScript (macOS only)."""
@@ -64,20 +89,45 @@ def configure_firefox_proxy():
     # Load session
     session = load_session()
     if not session:
-        print("❌ No active session found. Run 'router target <IP>' first.")
+        print("❌ No active session found. Run 'router target <IP> --provider <provider>' first.")
         sys.exit(1)
+    
+    # Check provider
+    provider = session.get("provider", "anyip")
+    print(f"📡 Detected provider: {provider.upper()}")
+    
+    # Store provider for later use
+    global current_provider
+    current_provider = provider
     
     current_proxy = session.get("current_proxy", {})
     connection_string = current_proxy.get("connection_string")
     
     if not connection_string:
         print("❌ No proxy connection string in session")
+        print("   Re-run: router target <IP> --provider <provider>")
+        sys.exit(1)
+    
+    # Verify connection string matches provider
+    if provider == "abcproxy" and "abcproxy" not in connection_string.lower():
+        print("❌ ERROR: Session provider is ABCProxy but connection string is for a different provider")
+        print(f"   Connection string: {connection_string[:100]}...")
+        print("   Please re-run: router target <IP> --provider abcproxy")
+        sys.exit(1)
+    elif provider == "anyip" and "anyip" not in connection_string.lower():
+        print("❌ ERROR: Session provider is AnyIP but connection string is for a different provider")
+        print(f"   Connection string: {connection_string[:100]}...")
+        print("   Please re-run: router target <IP> --provider anyip")
         sys.exit(1)
     
     # Parse connection string
     parsed = urlparse(connection_string)
     target_host = parsed.hostname
     target_port = parsed.port or 1080
+    
+    # Detect protocol from connection string
+    protocol = parsed.scheme.lower() if parsed.scheme else "http"
+    use_socks5 = protocol == "socks5"
     
     # Extract username and password (FULL connection string with session ID)
     username = unquote(parsed.username) if parsed.username else ""
@@ -100,31 +150,58 @@ def configure_firefox_proxy():
         sys.exit(1)
     
     print(f"✅ Found Firefox profile: {profile_dir.name}")
+    print(f"✅ Detected protocol: {protocol.upper()}")
     
     # Paths
     user_js = profile_dir / "user.js"
     
     # Proxy settings to write
     # Use manual proxy with username, Firefox will prompt for password once then remember
-    proxy_settings = {
-        # Manual proxy configuration
-        "network.proxy.type": "1",  # 1 = manual proxy
-        
-        # HTTP Proxy
-        "network.proxy.http": host,
-        "network.proxy.http_port": port,
-        
-        # HTTPS Proxy (same as HTTP)
-        "network.proxy.ssl": host,
-        "network.proxy.ssl_port": port,
-        
-        # SOCKS Proxy (disabled)
-        "network.proxy.socks": "",
-        "network.proxy.socks_port": 0,
-        "network.proxy.socks_version": 5,
-        
-        # Use proxy for all protocols
-        "network.proxy.share_proxy_settings": True,
+    if use_socks5:
+        # SOCKS5 configuration
+        proxy_settings = {
+            # Manual proxy configuration
+            "network.proxy.type": "1",  # 1 = manual proxy
+            
+            # SOCKS5 Proxy
+            "network.proxy.socks": host,
+            "network.proxy.socks_port": port,
+            "network.proxy.socks_version": 5,
+            
+            # HTTP/HTTPS proxies disabled when using SOCKS5
+            "network.proxy.http": "",
+            "network.proxy.http_port": 0,
+            "network.proxy.ssl": "",
+            "network.proxy.ssl_port": 0,
+            
+            # Use SOCKS5 for all protocols
+            "network.proxy.share_proxy_settings": True,
+        }
+    else:
+        # HTTP/HTTPS configuration
+        proxy_settings = {
+            # Manual proxy configuration
+            "network.proxy.type": "1",  # 1 = manual proxy
+            
+            # HTTP Proxy
+            "network.proxy.http": host,
+            "network.proxy.http_port": port,
+            
+            # HTTPS Proxy (same as HTTP)
+            "network.proxy.ssl": host,
+            "network.proxy.ssl_port": port,
+            
+            # SOCKS Proxy (disabled)
+            "network.proxy.socks": "",
+            "network.proxy.socks_port": 0,
+            "network.proxy.socks_version": 5,
+            
+            # Use proxy for all protocols
+            "network.proxy.share_proxy_settings": True,
+        }
+    
+    # Common settings for both HTTP and SOCKS5
+    common_settings = {
         
         # Disable proxy auto-detection
         "network.proxy.autoconfig_url": "",
@@ -150,6 +227,9 @@ def configure_firefox_proxy():
         "signon.privateBrowsingCapture.enabled": False,  # Allow saving in private mode
         "network.auth.subresource-http-auth-allow": True,  # Allow HTTP auth
     }
+    
+    # Merge common settings
+    proxy_settings.update(common_settings)
     
     # Read existing user.js to avoid duplicates
     existing_lines = []
@@ -200,14 +280,16 @@ def configure_firefox_proxy():
     
     print(f"✅ Firefox proxy configured in: {user_js}")
     print(f"\n🔐 Proxy Authentication Modal Configured:")
+    print(f"   ✅ Provider: {provider.upper()}")
+    print(f"   ✅ Protocol: {protocol.upper()}")
     print(f"   ✅ Firefox connects directly to: {host}:{port}")
     print(f"   ✅ Username pre-filled: {username}")
     print(f"   ✅ Password: {password}")
     print(f"\n📋 Configuration:")
-    print(f"   Firefox → {host}:{port} (direct connection)")
+    print(f"   Firefox → {protocol.upper()} → {host}:{port} (direct connection)")
     print(f"   Authentication modal will appear")
     print(f"\n💡 How it works:")
-    print(f"   1. Firefox connects to proxy: {host}:{port}")
+    print(f"   1. Firefox connects to {protocol.upper()} proxy: {host}:{port}")
     print(f"   2. Firefox shows authentication modal")
     print(f"   3. Username is pre-filled: {username}")
     print(f"   4. Enter password: {password}")
@@ -215,8 +297,12 @@ def configure_firefox_proxy():
     print(f"   6. Firefox remembers password for future connections")
     print(f"   7. When you target a NEW IP, username updates automatically")
     print(f"   8. Firefox uses saved password - no more prompts!")
-    print(f"\n💡 Restart Firefox for changes to take effect.")
-    print(f"💡 The proxy is locked to: {host}:{port}")
+    print(f"\n⚠️  IMPORTANT:")
+    print(f"   - Restart Firefox for changes to take effect")
+    print(f"   - If Firefox still asks for AnyIP credentials, clear saved passwords:")
+    print(f"     Firefox → Preferences → Privacy & Security → Saved Logins → Search 'proxy' → Remove")
+    print(f"   - Then restart Firefox and enter the new {provider.upper()} password when prompted")
+    print(f"\n💡 The proxy is locked to: {host}:{port} ({protocol.upper()})")
     print(f"💡 Authentication modal will appear on first connection")
 
 if __name__ == "__main__":

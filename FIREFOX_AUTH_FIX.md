@@ -77,7 +77,7 @@ user_pref("signon.rememberSignons", true);
 user_pref("signon.autologin.proxy", true);
 user_pref("signon.storeWhenAutocompleteOff", true);
 
-// Proxy settings
+// Proxy settings (HTTP/HTTPS)
 user_pref("network.proxy.type", 1);
 user_pref("network.proxy.http", "portal.anyip.io");
 user_pref("network.proxy.http_port", 1080);
@@ -85,6 +85,14 @@ user_pref("network.proxy.ssl", "portal.anyip.io");
 user_pref("network.proxy.ssl_port", 1080);
 user_pref("network.proxy.share_proxy_settings", true);
 user_pref("network.proxy.username", "YOUR_FULL_USERNAME_HERE");
+
+// OR for SOCKS5 proxy (use this instead of HTTP/HTTPS settings above):
+// user_pref("network.proxy.type", 1);
+// user_pref("network.proxy.socks", "portal.anyip.io");
+// user_pref("network.proxy.socks_port", 1080);
+// user_pref("network.proxy.socks_version", 5);
+// user_pref("network.proxy.share_proxy_settings", true);
+// user_pref("network.proxy.username", "YOUR_FULL_USERNAME_HERE");
 ```
 
 4. **Replace `YOUR_FULL_USERNAME_HERE`** with your actual username (the long one with commas)
